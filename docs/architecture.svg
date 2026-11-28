@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 860" width="1400" height="860" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>FSSAI Label Compliance Agent: architecture</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4a5568"/></marker>
+    <marker id="arrowr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c53030"/></marker>
+    <style>
+      .h { font-size: 14px; font-weight: 700; fill: #1a202c; }
+      .t { font-size: 12.5px; fill: #2d3748; }
+      .m { font-size: 12px; fill: #2d3748; font-family: 'JetBrains Mono', Consolas, Menlo, monospace; }
+      .lane { font-size: 12px; font-weight: 700; letter-spacing: 1.5px; fill: #718096; }
+      .lbl { font-size: 11.5px; fill: #4a5568; font-style: italic; }
+      .src { fill: #edf2f7; stroke: #a0aec0; }
+      .ing { fill: #e6fffa; stroke: #319795; }
+      .core { fill: #f0fff4; stroke: #2f855a; }
+      .inner { fill: #ffffff; stroke: #68d391; }
+      .out { fill: #fffaf0; stroke: #dd6b20; }
+      .orc { fill: #ebf4ff; stroke: #4c51bf; }
+      .warn { fill: #fff5f5; stroke: #c53030; }
+      .a { stroke: #4a5568; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+      .b { stroke: #4a5568; stroke-width: 1.6; fill: none; marker-end: url(#arrow); marker-start: url(#arrow); }
+      .d { stroke: #c53030; stroke-width: 1.5; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrowr); }
+    </style>
+  </defs>
+  <rect width="1400" height="860" fill="#ffffff"/>
+  <text x="30" y="38" font-size="22" font-weight="700" fill="#1a202c">FSSAI Label Compliance Agent: architecture</text>
+  <text x="30" y="60" class="t">A label goes in as text; one finding per requirement comes out, each quoting the regulation clause it rests on, plus a route. It never approves a label.</text>
+  <text x="30" y="92" class="lane">CLIENTS</text>
+  <text x="270" y="92" class="lane">API (REQUEST PATH)</text>
+  <text x="540" y="92" class="lane">WORKER × N: LANGGRAPH PIPELINE</text>
+  <text x="1010" y="92" class="lane">KNOWLEDGE AND MODELS</text>
+  <rect class="src" x="30" y="104" width="205" height="94" rx="8"/>
+  <text x="44" y="127" class="h">Web client</text>
+  <text x="44" y="148" class="t">React + Vite, nginx :8080</text>
+  <text x="44" y="166" class="t">form or JSON input</text>
+  <text x="44" y="184" class="t">result · trace · review queue</text>
+  <rect class="src" x="30" y="222" width="205" height="94" rx="8"/>
+  <text x="44" y="245" class="h">Scripts and tools</text>
+  <text x="44" y="266" class="t">curl · smoke.py</text>
+  <text x="44" y="284" class="t">Locust load test</text>
+  <text x="44" y="302" class="t">eval runner</text>
+  <rect class="orc" x="270" y="104" width="235" height="330" rx="10"/>
+  <text x="284" y="126" class="h">FastAPI  :8000</text>
+  <rect class="inner" x="284" y="136" width="207" height="94" rx="8"/>
+  <text x="298" y="159" class="h">Ingestion gate</text>
+  <text x="298" y="180" class="t">data contract validation</text>
+  <text x="298" y="198" class="t">per-client rate limit</text>
+  <text x="298" y="216" class="t">API keys (SHA-256), 2 roles</text>
+  <rect class="warn" x="284" y="254" width="170" height="76" rx="8"/>
+  <text x="298" y="277" class="h">Rejected → 422</text>
+  <text x="298" y="298" class="t">field errors, quarantined</text>
+  <text x="298" y="316" class="t">no run, no LLM call</text>
+  <rect class="inner" x="284" y="356" width="207" height="76" rx="8"/>
+  <text x="298" y="379" class="h">Accepted → 202</text>
+  <text x="298" y="400" class="t">run id · status URL · trace URL</text>
+  <text x="298" y="418" class="t">client polls GET /v1/runs/{id}</text>
+  <rect class="ing" x="270" y="470" width="235" height="76" rx="8"/>
+  <text x="284" y="493" class="h">Redis + RQ queue</text>
+  <text x="284" y="514" class="t">one job per accepted run</text>
+  <text x="284" y="532" class="t">workers scale: --scale worker=N</text>
+  <rect class="core" x="540" y="104" width="430" height="560" rx="10"/>
+  <text x="554" y="126" class="m">packages/agents · verification · guardrails</text>
+  <rect class="inner" x="556" y="138" width="398" height="58" rx="8"/>
+  <text x="570" y="161" class="h">Guardrails · screen input</text>
+  <text x="570" y="182" class="t">injection, toxicity and length checks</text>
+  <rect class="inner" x="556" y="214" width="398" height="58" rx="8"/>
+  <text x="570" y="237" class="h">Classifier agent (LLM)</text>
+  <text x="570" y="258" class="t">product category + claims; out of scope → review</text>
+  <rect class="inner" x="556" y="290" width="398" height="76" rx="8"/>
+  <text x="570" y="313" class="h">Researcher agent (LLM, chooses its own tools)</text>
+  <text x="570" y="334" class="m">corpus_search · clause_lookup · request_field_lookup</text>
+  <text x="570" y="352" class="t">drafts one finding per requirement with quotes</text>
+  <rect class="inner" x="556" y="386" width="398" height="76" rx="8"/>
+  <text x="570" y="409" class="h">Verifier agent</text>
+  <text x="570" y="430" class="t">every quote must resolve verbatim to a retrieved</text>
+  <text x="570" y="448" class="t">passage; otherwise retry the researcher with a hint</text>
+  <rect class="inner" x="556" y="482" width="398" height="58" rx="8"/>
+  <text x="570" y="505" class="h">Router (deterministic rules R1 to R9)</text>
+  <text x="570" y="526" class="t">clear-for-print · revise-and-recheck · regulatory-review</text>
+  <rect class="inner" x="556" y="558" width="398" height="58" rx="8"/>
+  <text x="570" y="581" class="h">Guardrails · filter output</text>
+  <text x="570" y="602" class="t">no approval wording; can never upgrade a route</text>
+  <path class="a" d="M755.0,196 L755.0,214"/>
+  <path class="a" d="M755.0,272 L755.0,290"/>
+  <path class="a" d="M755.0,366 L755.0,386"/>
+  <path class="a" d="M755.0,462 L755.0,482"/>
+  <path class="a" d="M755.0,540 L755.0,558"/>
+  <path class="a" d="M954,424.0 L964,424.0 L964,328.0 L956,328.0"/>
+  <text x="924" y="384.0" class="lbl" text-anchor="start">retry</text>
+  <rect class="ing" x="1010" y="104" width="360" height="94" rx="8"/>
+  <text x="1024" y="127" class="h">Hybrid retrieval</text>
+  <text x="1024" y="148" class="t">FAISS dense (local MiniLM-class model) + BM25</text>
+  <text x="1024" y="166" class="t">claim-trigger hints · passage cache</text>
+  <text x="1024" y="184" class="t">recall@5 = 1.000 on 28 labelled queries</text>
+  <rect class="src" x="1010" y="222" width="360" height="94" rx="8"/>
+  <text x="1024" y="245" class="h">Indexer (one-shot) · data/corpus</text>
+  <text x="1024" y="266" class="t">FSS Labelling &amp; Display Regulations 2020</text>
+  <text x="1024" y="284" class="t">FSS Advertising &amp; Claims Regulations 2018</text>
+  <text x="1024" y="302" class="t">PDFs → clause-aware chunks → index</text>
+  <rect class="out" x="1010" y="358" width="360" height="94" rx="8"/>
+  <text x="1024" y="381" class="h">LLM gateway (OpenAI-compatible)</text>
+  <text x="1024" y="402" class="t">Groq free tier, or any compatible endpoint</text>
+  <text x="1024" y="420" class="t">retries · fallback model · circuit breaker</text>
+  <text x="1024" y="438" class="t">tokens and cost recorded per step</text>
+  <rect class="src" x="1010" y="476" width="360" height="58" rx="8"/>
+  <text x="1024" y="499" class="h">Stub LLM :8081</text>
+  <text x="1024" y="520" class="t">canned replies for load tests and the breaker demo</text>
+  <path class="a" d="M235,151.0 L284,151.0"/>
+  <path class="a" d="M235,269.0 L255,269.0 L255,175 L282,175"/>
+  <path class="a" d="M369.0,230 L369.0,254"/>
+  <path class="a" d="M475.5,230 L475.5,356"/>
+  <path class="a" d="M387.5,432 L387.5,470"/>
+  <path class="a" d="M505,508.0 L522,508.0 L522,167.0 L556,167.0"/>
+  <path class="a" d="M1190,222 L1190,198"/>
+  <path class="b" d="M1010,151.0 L990,151.0 L990,320.0 L958,320.0"/>
+  <text x="992" y="221.0" class="lbl" text-anchor="start">tools</text>
+  <path class="a" d="M954,243.0 L980,243.0 L980,405.0 L1010,405.0"/>
+  <path class="d" d="M1190,452 L1190,476"/>
+  <text x="1198" y="467" class="lbl" text-anchor="start">load tests</text>
+  <text x="370" y="700" class="lane">STATE, OBSERVABILITY AND EVALUATION</text>
+  <rect class="out" x="30" y="712" width="320" height="94" rx="8"/>
+  <text x="44" y="735" class="h">PostgreSQL run store</text>
+  <text x="44" y="756" class="m">runs · run_steps · quarantine</text>
+  <text x="44" y="774" class="m">feedback · quality_scores</text>
+  <text x="44" y="792" class="t">every step: passages, prompt, latency, cost</text>
+  <rect class="out" x="370" y="712" width="300" height="76" rx="8"/>
+  <text x="384" y="735" class="h">OpenTelemetry → Jaeger</text>
+  <text x="384" y="756" class="t">one trace across API, queue and worker</text>
+  <text x="384" y="774" class="t">UI at :16686</text>
+  <rect class="out" x="690" y="712" width="330" height="76" rx="8"/>
+  <text x="704" y="735" class="h">Prometheus + Grafana</text>
+  <text x="704" y="756" class="t">dashboards: service, agents, cost, quality</text>
+  <text x="704" y="774" class="t">SLO: p95 ≤ 60 s at 5 runs in flight (met: 30 s)</text>
+  <rect class="out" x="1040" y="712" width="330" height="76" rx="8"/>
+  <text x="1054" y="735" class="h">Evaluation (packages/eval)</text>
+  <text x="1054" y="756" class="t">30 scenarios: groundedness, faithfulness,</text>
+  <text x="1054" y="774" class="t">hallucination, route accuracy; CI gate</text>
+  <path class="a" d="M755.0,616 L755.0,678 L190,678 L190,712"/>
+  <text x="545" y="673" class="lbl" text-anchor="start">worker writes results + steps</text>
+  <path class="a" d="M270,420 L252,420 L252,712"/>
+  <text x="246" y="600" class="lbl" text-anchor="end">API reads status</text>
+</svg>
