@@ -58,22 +58,7 @@ These come from the full stack running locally with a real LLM (Groq) and the FA
 
 ## How it works
 
-```mermaid
-flowchart LR
-    W[Web client] -->|POST /v1/runs| API[FastAPI<br/>ingestion gate]
-    API -->|422 + quarantine id| W
-    API -->|202 run id| Q[(Redis queue)]
-    Q --> WK
-    subgraph WK [Worker × N: LangGraph pipeline]
-      direction LR
-      G1[Guardrails<br/>screen input] --> C[Classifier] --> R[Researcher<br/>tool loop] --> V[Verifier] --> RT[Router] --> G2[Guardrails<br/>filter output]
-      V -->|retry + hint| R
-    end
-    R <-->|corpus_search<br/>clause_lookup| IX[(FAISS + BM25<br/>FSSAI corpus)]
-    WK --> PG[(PostgreSQL<br/>runs + steps)]
-    WK --> LLM[LLM gateway<br/>retries · fallback · breaker · cost]
-    W -->|poll| API
-```
+![Architecture: clients, the FastAPI gate and Redis queue, the LangGraph worker pipeline (guardrails, classifier, researcher, verifier, router), hybrid retrieval, the LLM gateway, and the run store, tracing, dashboards and evaluation](docs/architecture.svg)
 
 1. **Gate.** The API validates the request against the [data contract](docs/data-contract.md). A malformed
    request gets `422` with field-level errors and a quarantine id, and no run is created. Rate limits apply per client.
