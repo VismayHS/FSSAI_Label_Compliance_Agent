@@ -88,7 +88,7 @@
   <text x="924" y="384.0" class="lbl" text-anchor="start">retry</text>
   <rect class="ing" x="1010" y="104" width="360" height="94" rx="8"/>
   <text x="1024" y="127" class="h">Hybrid retrieval</text>
-  <text x="1024" y="148" class="t">FAISS dense (all-MiniLM-L6-v2) + BM25</text>
+  <text x="1024" y="148" class="t">FAISS dense (local MiniLM-class model) + BM25</text>
   <text x="1024" y="166" class="t">claim-trigger hints · passage cache</text>
   <text x="1024" y="184" class="t">recall@5 = 1.000 on 28 labelled queries</text>
   <rect class="src" x="1010" y="222" width="360" height="94" rx="8"/>
@@ -98,7 +98,7 @@
   <text x="1024" y="302" class="t">PDFs → clause-aware chunks → index</text>
   <rect class="out" x="1010" y="358" width="360" height="94" rx="8"/>
   <text x="1024" y="381" class="h">LLM gateway (OpenAI-compatible)</text>
-  <text x="1024" y="402" class="t">Groq gpt-oss-120b, or any compatible endpoint</text>
+  <text x="1024" y="402" class="t">Groq free tier, or any compatible endpoint</text>
   <text x="1024" y="420" class="t">retries · fallback model · circuit breaker</text>
   <text x="1024" y="438" class="t">tokens and cost recorded per step</text>
   <rect class="src" x="1010" y="476" width="360" height="58" rx="8"/>

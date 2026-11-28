@@ -33,7 +33,7 @@ All numbers come from runs recorded in this repository; the sources are linked.
 | Retrieval, 28 hand-labelled queries | **recall@5 = 1.000, MRR = 0.823** with hybrid + claim hints, vs 0.857 / 0.736 for dense-only | [report §3](docs/report/REPORT.md#3-retrieval-and-performance) |
 | Grounding, real LLM (8 eval scenarios) | Groundedness **1.000**, hallucination rate **0.000**, unsafe-clear rate **0.000**: every cited quote is a verbatim span of a retrieved passage | [report §4](docs/report/REPORT.md#4-verification-and-evaluation) |
 | Latency SLO (declared before measuring: p95 ≤ 60 s at 5 concurrent runs) | **Met: p95 30 s** on one worker, 0 % failed; `--scale worker=3` gives ≈3× throughput (0.21 → 0.63 runs/s) | [load-test results](infra/loadtest/results/README.md) |
-| Cost | **$0.26 per 100 runs** at Groq list prices for `gpt-oss-120b`; the Researcher's drafting step is the largest driver (56 %) | [report §1](docs/report/REPORT.md#1-problem-architecture-and-platform) |
+| Cost | **$0.26 per 100 runs** at Groq list prices for the primary model; the Researcher's drafting step is the largest driver (56 %) | [report §1](docs/report/REPORT.md#1-problem-architecture-and-platform) |
 
 The evaluation is small (8 real-LLM scenarios per variant, limited by a free-tier token budget), and the report
 states its limits rather than hiding them.
@@ -98,7 +98,7 @@ With `.env` copied unchanged, every agent runs on built-in **fakes**, so the reg
 | To use | Set in `.env` |
 |---|---|
 | A real LLM (any OpenAI-compatible endpoint, e.g. Groq's free tier) | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, and `IMPL_LLM=fssai_llm_gateway.client:GatewayLLMClient`. Set `LLM_PRICE_*_PER_1K` for real costs. |
-| Real retrieval over the FSSAI regulations | `EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2` and `IMPL_RETRIEVER=fssai_retrieval.faiss_retriever:FaissRetriever`. The `indexer` service builds the index on the next `up`. |
+| Real retrieval over the FSSAI regulations | `EMBEDDING_MODEL` = a small local sentence-transformers model (MiniLM-class, see [decision 002](docs/decisions/002-nishkal-chunking.md)), and `IMPL_RETRIEVER=fssai_retrieval.faiss_retriever:FaissRetriever`. The `indexer` service builds the index on the next `up`. |
 | Tracing in Jaeger | `OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318` |
 | API keys | `python tools/scripts/make_api_key.py <client-id>` prints a key and the `API_KEYS` entry (only its SHA-256 goes in `.env`) |
 
