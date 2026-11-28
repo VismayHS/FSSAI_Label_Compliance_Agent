@@ -1,174 +1,228 @@
 # FSSAI Label Compliance Agent
 
-A multi-agent service that checks a proposed packaged-food label against two FSSAI regulations
-(Labelling & Display 2020, Advertising & Claims 2018). For each requirement it returns a finding with
-citations to regulation and clause, and routes the label to `clear-for-print`, `revise-and-recheck` or
-`regulatory-review`. **It never approves a label for print; a regulatory affairs professional decides.**
+**A multi-agent RAG service that checks a packaged-food label against India's FSSAI regulations before it goes to print.**
+For every requirement it returns a finding backed by a verbatim quote from the regulation, with the regulation and
+clause, and routes the label to `clear-for-print`, `revise-and-recheck` or `regulatory-review`.
+**It never approves a label; a regulatory affairs professional decides.**
 
-Mini Project 10 for UE24AM342AA5, ML System Design & AgentOps (Dept of CSE (AI & ML), PESU).
+![The web client: a label is entered on the left; the six-stage pipeline and the three possible outcomes on the right](docs/screenshots/01-new-check.png)
 
-| Team | Workstream |
+| | |
 |---|---|
-| Nishkal | Knowledge & Performance: corpus, retrieval, caching, observability, SLO + load testing |
-| Namith | Agent Reasoning: LangGraph agents, prompts, guardrails, agent metrics |
-| Vihaan | Trust & Evaluation: data contract + validation, verifier agent, routing, evaluation, feedback |
-| Vismay | Platform & Integration: API, queue, workers, LLM gateway, Docker Compose, tracing, web client |
+| **What it checks** | Food Safety and Standards (Labelling & Display) Regulations 2020 and (Advertising & Claims) Regulations 2018, the official consolidated texts |
+| **Agents** | Classifier → Researcher (tool-using loop) → Verifier, wrapped in deterministic guardrails and a rule-based router (LangGraph) |
+| **Platform** | FastAPI · Redis + RQ workers · PostgreSQL run store · FAISS + BM25 hybrid retrieval · OpenAI-compatible LLM gateway with retries, fallback and a circuit breaker |
+| **Observability** | OpenTelemetry → Jaeger traces · Prometheus + Grafana (service, agents, cost, quality) · per-step cost and token accounting |
+| **Web client** | React + TypeScript + Vite, served by nginx |
+| **Course** | Mini Project 10, UE24AM342AA5 ML System Design & AgentOps, Dept of CSE (AI & ML), PES University |
 
-## Run it from a clean clone
+## Why this is hard
 
-**You need:** Git, and Docker Desktop with Compose v2.20 or later and at least 8 GB of memory for Docker.
-Windows (WSL 2 backend), macOS (Intel or Apple Silicon) and Linux all work. Python 3.11+ is needed only
-for the helper scripts (smoke test, demos), and they use nothing but the standard library.
+The two regulations never refer to each other. A pack that says *"Source of protein"* is governed by a condition in
+the Claims regulation, while the question an analyst naturally asks points at the Labelling regulation. A single
+similarity search over the label's wording rarely finds the clause that decides the answer. So the Researcher
+follows the claim across both regulations with its own tools, and the Verifier refuses any finding whose quote does
+not resolve, word for word, to a passage retrieved in that run.
+
+## Results
+
+All numbers come from runs recorded in this repository; the sources are linked.
+
+| What | Result | Source |
+|---|---|---|
+| Retrieval, 28 hand-labelled queries | **recall@5 = 1.000, MRR = 0.823** with hybrid + claim hints, vs 0.857 / 0.736 for dense-only | [report §3](docs/report/REPORT.md#3-retrieval-and-performance) |
+| Grounding, real LLM (8 eval scenarios) | Groundedness **1.000**, hallucination rate **0.000**, unsafe-clear rate **0.000**: every cited quote is a verbatim span of a retrieved passage | [report §4](docs/report/REPORT.md#4-verification-and-evaluation) |
+| Latency SLO (declared before measuring: p95 ≤ 60 s at 5 concurrent runs) | **Met: p95 30 s** on one worker, 0 % failed; `--scale worker=3` gives ≈3× throughput (0.21 → 0.63 runs/s) | [load-test results](infra/loadtest/results/README.md) |
+| Cost | **$0.26 per 100 runs** at Groq list prices for `gpt-oss-120b`; the Researcher's drafting step is the largest driver (56 %) | [report §1](docs/report/REPORT.md#1-problem-architecture-and-platform) |
+
+The evaluation is small (8 real-LLM scenarios per variant, limited by a free-tier token budget), and the report
+states its limits rather than hiding them.
+
+## Screenshots
+
+These come from the full stack running locally with a real LLM (Groq) and the FAISS + BM25 retriever.
+
+**A label that passes: 9 requirements checked, each with the exact regulation text it rests on**
+
+![clear-for-print with nine met findings and their FSS-LD-2020 clause citations](docs/screenshots/02-clear-for-print-findings.png)
+
+**The trace of that run: every step, tool call, prompt version, latency, token count and cost**
+
+![Run trace: per-agent table of steps, tool calls, LLM calls, latency, tokens and cost, then the 18 steps in order](docs/screenshots/03-run-trace.png)
+
+| A missing FSSAI licence number → `revise-and-recheck` | Review queue for escalated labels |
+|---|---|
+| ![revise-and-recheck: 1 unmet, 8 met](docs/screenshots/04-revise-and-recheck.png) | ![Review queue listing labels routed to regulatory review](docs/screenshots/05-review-queue.png) |
+| **Grafana: cost per run and cost by LLM step** | **Grafana: service level, API and availability** |
+| ![Grafana cost dashboard](docs/screenshots/06-grafana-cost.png) | ![Grafana service overview dashboard](docs/screenshots/07-grafana-service-overview.png) |
+
+## How it works
+
+```mermaid
+flowchart LR
+    W[Web client] -->|POST /v1/runs| API[FastAPI<br/>ingestion gate]
+    API -->|422 + quarantine id| W
+    API -->|202 run id| Q[(Redis queue)]
+    Q --> WK
+    subgraph WK [Worker × N: LangGraph pipeline]
+      direction LR
+      G1[Guardrails<br/>screen input] --> C[Classifier] --> R[Researcher<br/>tool loop] --> V[Verifier] --> RT[Router] --> G2[Guardrails<br/>filter output]
+      V -->|retry + hint| R
+    end
+    R <-->|corpus_search<br/>clause_lookup| IX[(FAISS + BM25<br/>FSSAI corpus)]
+    WK --> PG[(PostgreSQL<br/>runs + steps)]
+    WK --> LLM[LLM gateway<br/>retries · fallback · breaker · cost]
+    W -->|poll| API
+```
+
+1. **Gate.** The API validates the request against the [data contract](docs/data-contract.md). A malformed
+   request gets `422` with field-level errors and a quarantine id, and no run is created. Rate limits apply per client.
+2. **Queue.** An accepted request is saved as `queued` and the API answers `202` at once. Workers pick it up, so a slow
+   check never holds the page, and workers scale with `--scale worker=N`.
+3. **Agents.** Guardrails screen the input. The **Classifier** finds the product category and the claims. The
+   **Researcher** chooses its own tool calls (`corpus_search`, `clause_lookup`, `request_field_lookup`) to draft one
+   finding per requirement. The **Verifier** checks that every quote resolves verbatim to a retrieved passage and
+   sends the Researcher back with a hint if not ([agent topology](docs/agent-topology.md)).
+4. **Route.** A deterministic router picks the recommendation from the verified findings
+   ([routing rules](docs/decisions/201-vihaan-routing-rules.md)). The output filter blocks approval wording and can
+   never upgrade a route.
+5. **Trace.** Every step is stored with its passages, prompt version, latency, tokens and cost, and exported as
+   OpenTelemetry spans across the API and the worker.
+
+Design decisions, each with the options rejected: [docs/decisions/](docs/decisions/README.md). Architecture and deployment
+boundaries: [docs/architecture.md](docs/architecture.md). Security (OWASP API Top 10 mapping): [docs/security.md](docs/security.md).
+
+## Run it locally
+
+**You need:** Git, and Docker Desktop with Compose v2.20+ and at least 8 GB of memory for Docker
+(Windows with WSL 2, macOS or Linux). Python 3.11+ is needed only for the helper scripts, which use the standard library alone.
 
 ```bash
 git clone https://github.com/VismayHS/FSSAI_Label_Compliance_Agent.git
 cd FSSAI_Label_Compliance_Agent
 cp .env.example .env              # Windows PowerShell: Copy-Item .env.example .env
-docker compose up -d --build      # first build takes ~5-10 minutes; later starts take seconds
+docker compose up -d --build      # first build ~5-10 min; later starts take seconds
+python tools/scripts/smoke.py     # readiness, one run to completion, one rejected request
 ```
 
-Then open the web client at **http://localhost:8080**, press **Check the §4.1 example**, and open the
-run's **Trace** tab. Check that everything works end to end:
+Open **http://localhost:8080**, press **Check the example label**, and open the run's **Trace** tab.
 
-```bash
-python tools/scripts/smoke.py           # (python3 on macOS) readiness, one run to completion, one rejected request
-```
-
-With `.env` copied unchanged, every agent runs on the shared **fakes**, so the regulation text you see
-is marked `[PLACEHOLDER, NOT REAL REGULATION TEXT]`. The next section switches on the real parts.
-
-### Configure the real stack (`.env`)
+With `.env` copied unchanged, every agent runs on built-in **fakes**, so the regulation text is marked
+`[PLACEHOLDER, NOT REAL REGULATION TEXT]`. To run the real system, set these in `.env` and run `docker compose up -d`:
 
 | To use | Set in `.env` |
 |---|---|
-| A real LLM (any OpenAI-compatible free tier) | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` from your provider, and `IMPL_LLM=fssai_llm_gateway.client:GatewayLLMClient`. Set `LLM_PRICE_*_PER_1K` to get real costs. |
-| Real retrieval over the FSSAI regulations | `EMBEDDING_MODEL` = a small local sentence-transformers model (MiniLM-class, see decision 002), and `IMPL_RETRIEVER=fssai_retrieval.faiss_retriever:FaissRetriever`. The `indexer` service builds the index on the next `up`. |
+| A real LLM (any OpenAI-compatible endpoint, e.g. Groq's free tier) | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, and `IMPL_LLM=fssai_llm_gateway.client:GatewayLLMClient`. Set `LLM_PRICE_*_PER_1K` for real costs. |
+| Real retrieval over the FSSAI regulations | `EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2` and `IMPL_RETRIEVER=fssai_retrieval.faiss_retriever:FaissRetriever`. The `indexer` service builds the index on the next `up`. |
 | Tracing in Jaeger | `OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318` |
-| Each teammate's component, once merged | its `IMPL_*` line (examples in `.env.example`) |
+| API keys | `python tools/scripts/make_api_key.py <client-id>` prints a key and the `API_KEYS` entry (only its SHA-256 goes in `.env`) |
 
-Apply changes with `docker compose up -d` (it recreates only what changed). Credentials, endpoints and
-model ids live only in `.env`, which git ignores (D4; `python tools/scripts/audit_secrets.py` checks the repo).
+Credentials, endpoints and model ids live only in `.env`, which git ignores; `python tools/scripts/audit_secrets.py` checks the repo.
 
 ### What runs where
 
-| | URL |
+| Service | URL |
 |---|---|
 | Web client | http://localhost:8080 |
-| API and its interactive docs (OpenAPI) | http://localhost:8000/docs |
-| Grafana dashboards (service overview, cost; agents and quality as they land) | http://localhost:3000 |
+| API + interactive OpenAPI docs | http://localhost:8000/docs |
+| Grafana dashboards (service, agents, cost, quality) | http://localhost:3000 |
 | Prometheus (targets, SLO alerts) | http://localhost:9090 |
 | Jaeger traces | http://localhost:16686 |
 | Stub LLM (load tests, breaker demo) | http://localhost:8081 |
 
-A port already taken on your machine? Change `API_HOST_PORT`, `WEB_HOST_PORT`, `GRAFANA_HOST_PORT`,
-`PROMETHEUS_HOST_PORT`, `JAEGER_UI_HOST_PORT` or `STUB_LLM_HOST_PORT` in `.env`.
+Port taken? Change `API_HOST_PORT`, `WEB_HOST_PORT`, `GRAFANA_HOST_PORT`, `PROMETHEUS_HOST_PORT`,
+`JAEGER_UI_HOST_PORT` or `STUB_LLM_HOST_PORT` in `.env`.
 
-### Submit a label without the web client
+## Using it
+
+### In the web client
+
+- **New check:** fill in the label as printed (product, category, claims, front-of-pack text, ingredients,
+  allergens, nutrition panel, pack size), or switch to **JSON**. **Load the example** fills in the course's §4.1
+  "Source of protein" test case.
+- **Result:** the recommendation and the reason, then one finding per requirement (met, unmet or cannot determine)
+  with the regulation, clause and quoted text. **Save findings as PDF** prints a clean report.
+- **Trace:** latency, queue wait, tokens and cost per agent, the prompt versions used, every step in order, and a link
+  to the run's spans in Jaeger.
+- **Recent runs**, **Review queue** (labels the system escalated, for a reviewer to check citation by citation),
+  **How it works**, and **API docs**.
+
+### Over HTTP
 
 ```bash
 curl -s -X POST http://localhost:8000/v1/runs -H "Content-Type: application/json" -H "X-Client-Id: me" \
-     -d @infra/loadtest/payloads/protein-claim-low.json                    # 202 {run_id, status_url, trace_url}
-curl -s http://localhost:8000/v1/runs/<run_id>                       # poll until state is completed or failed
-curl -s http://localhost:8000/v1/runs/<run_id>/trace                 # every step, passage, prompt, latency, cost
+     -d @infra/loadtest/payloads/protein-claim-low.json      # 202 {run_id, status_url, trace_url}
+curl -s http://localhost:8000/v1/runs/<run_id>              # poll until completed or failed
+curl -s http://localhost:8000/v1/runs/<run_id>/trace        # every step, passage, prompt, latency, cost
 ```
 
-A malformed body gets `422` with field-level errors and a `quarantine_id`, and no run is created. The
-full HTTP contract is in [docs/contexts/LLM_Context.md §7](docs/contexts/LLM_Context.md) and at `/docs`.
+With API keys on, add `-H "X-API-Key: <key>"`. The full contract is at `/docs` and in
+[docs/contexts/LLM_Context.md §7](docs/contexts/LLM_Context.md).
 
 ### Demos and checks
 
 | What | Command (or `make <target>` on macOS/Linux) |
 |---|---|
-| Smoke test (demo #1) | `python tools/scripts/smoke.py` · `make smoke` |
+| Smoke test | `python tools/scripts/smoke.py` · `make smoke` |
 | Fresh clone → up → smoke, isolated from your running stack | `python tools/scripts/clean_clone_test.py` · `make clean-clone` |
-| Circuit breaker opens, fails fast, recovers (demo #8) | `docker compose exec worker python -m fssai_llm_gateway.demo` · `make demo-breaker` |
-| Scale the workers (A7) | `docker compose up -d --scale worker=3` |
-| Load test against the declared SLO (demo #9) | see [infra/loadtest/results/README.md](infra/loadtest/results/README.md) |
-| Cost per 100 runs and the largest driver (L5) | `python tools/scripts/cost_report.py` · `make cost` |
+| Circuit breaker opens, fails fast, recovers | `docker compose exec worker python -m fssai_llm_gateway.demo` · `make demo-breaker` |
+| Scale the workers | `docker compose up -d --scale worker=3` |
+| Load test against the declared SLO | [infra/loadtest/results/README.md](infra/loadtest/results/README.md) |
+| Cost per 100 runs and the largest driver | `python tools/scripts/cost_report.py` · `make cost` |
+| Evaluation set (groundedness, faithfulness, hallucination, routing) | [packages/eval/README.md](packages/eval/README.md) |
 | Every package's tests | `python tools/scripts/test_all.py` (in the dev `.venv`) · `make test` |
-| No secrets in the repo (D4) | `python tools/scripts/audit_secrets.py` · `make audit` |
+| No secrets in the repo | `python tools/scripts/audit_secrets.py` · `make audit` |
 | Logs · status · stop | `docker compose logs -f` · `docker compose ps` · `docker compose down` |
 
-### When something goes wrong
+### Troubleshooting
 
-- **`indexer` exited 1:** `EMBEDDING_MODEL` is empty or the model could not download. The rest of the stack
-  still runs (on the fake retriever); set it in `.env` and run `docker compose up -d` again.
-- **`/readyz` says not ready:** `docker compose ps` shows which dependency is unhealthy; `docker compose logs <service>`.
-- **A teammate changed a table:** Postgres creates tables only on a new volume. `docker compose down -v`
-  recreates it (and deletes stored runs).
+- **`indexer` exited 1:** `EMBEDDING_MODEL` is empty or the model could not download. The rest of the stack still runs
+  on the fake retriever; set it and run `docker compose up -d` again.
+- **`/readyz` says not ready:** `docker compose ps` shows the unhealthy dependency; then `docker compose logs <service>`.
+- **A table changed:** Postgres creates tables only on a new volume. `docker compose down -v` recreates it (and deletes stored runs).
 - **`env file .env not found`:** run the `cp .env.example .env` step first.
-
-Design: [architecture and deployment boundaries](docs/architecture.md) · [decision records](docs/decisions/README.md)
-· [incident log](docs/incidents/) · [`.env.example`](.env.example). The runbook, data contract, agent
-topology and eval set join this list as their owners merge them.
-
-## Develop (team)
-
-Everyone works on **their own branch** (`nishkal`, `namith`, `vihaan`, `vismay`) and keeps their own
-commit history. Nobody commits or pushes to `main`; work reaches it only through PRs, which CI checks.
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before your first commit.
-
-1. Set your git identity to your GitHub account, then clone and run the setup script with your name:
-   ```bash
-   git config --global user.name  "Your Name"
-   git config --global user.email "you@example.com"     # the email on your GitHub account
-   git clone https://github.com/VismayHS/FSSAI_Label_Compliance_Agent.git
-   cd FSSAI_Label_Compliance_Agent
-   python tools/scripts/setup_dev.py <your-name>             # nishkal | namith | vihaan | vismay
-   ```
-   It switches you to your branch, turns on the git hooks, creates `.venv` with the contracts, your own
-   packages and the API, runs the tests and creates `.env`.
-2. Read [docs/contexts/LLM_Context.md](docs/contexts/LLM_Context.md), then your own `docs/contexts/<Name>.md` from *Start here*.
-   AI coding assistants pick up [AGENTS.md](AGENTS.md) (Claude Code also loads [CLAUDE.md](CLAUDE.md)).
-
-Without Docker, the API also runs on its own on the fakes (inline mode, no Redis or Postgres):
-```bash
-.venv/Scripts/python -m uvicorn app.main:create_app --factory --env-file .env --port 8000   # macOS: .venv/bin/python
-npm --prefix apps/web ci && npm --prefix apps/web run dev                          # http://localhost:5173
-```
+- More in the [runbook](docs/runbook.md).
 
 ## Repository map
 
-Six top-level folders, each with a README that says what is in it and who owns it.
-
 ```text
-.
-├── apps/                what runs as a container
-│   ├── api/             FastAPI: submit, poll, trace, health (+ feedback and quarantine routes)
-│   ├── worker/          queue consumer that runs the agent pipeline (--scale worker=N)
-│   ├── web/             the analyst's web client (React + Vite, served by nginx)
-│   └── stub_llm/        OpenAI-compatible stand-in LLM for load tests and the breaker demo
-├── packages/            Python packages, one per component, each with its own pyproject.toml and tests
-│   ├── contracts/       the shared seams: schemas, interfaces, fakes, reference pipeline, conformance checks
-│   ├── agents/ prompts/ guardrails/            classifier, researcher, LangGraph pipeline; versioned prompts
-│   ├── ingest/ retrieval/ observability/       index build, hybrid retrieval, logs/tracing/metrics helpers
-│   ├── gate/ verification/                     ingestion gate; verifier agent and router
-│   ├── llm_gateway/ run_store/                 LLM client with retries, breaker and cost; Postgres run store
-│   └── eval/            evaluation set, runner, metrics and live scoring
-├── infra/               how it is deployed and observed
-│   ├── compose/         one Compose fragment per owner (included by docker-compose.yml)
-│   ├── postgres/init/   one SQL file per owner and table
-│   ├── observability/   Prometheus rules and Grafana dashboards
-│   └── loadtest/        the declared SLO, the Locust load test and its results
-├── data/corpus/         the two FSSAI regulations (PDFs), their provenance, claim-trigger map
-├── docs/                architecture, agent topology, runbook, data contract, decisions, incidents, report
-│   ├── contexts/        the shared project context and each team member's plan and progress
-│   └── course/          the course documents (spec, glossary, index)
-├── tools/
-│   ├── scripts/         setup, smoke test, clean-clone test, tests, secrets audit, cost report, report builder
-│   └── skills/          shared AI-assistant skills (our own, plus pinned vendored copies)
-├── docker-compose.yml   the whole stack: includes the fragments in infra/compose/
-├── .env.example         every setting, one section per owner (copy to .env; .env is never committed)
-├── Makefile             shortcuts for the commands above (each is also a plain command)
-└── .github/ .githooks/  CI, CODEOWNERS and PR template; the git hooks that enforce the branch rules
+apps/        api (FastAPI) · worker (queue consumer, --scale worker=N) · web (React client) · stub_llm
+packages/    one Python package per component, each with its own tests:
+             contracts (schemas, interfaces, fakes) · agents · prompts · guardrails · ingest · retrieval
+             gate · verification · llm_gateway · run_store · observability · eval
+infra/       compose fragments · postgres init · Prometheus rules + Grafana dashboards · Locust load test + SLO
+data/corpus/ the two FSSAI regulations (PDFs), provenance, claim-trigger map, retrieval eval queries
+docs/        architecture · agent topology · data contract · decisions · incidents · runbook · security · report
+tools/       setup, smoke, clean-clone test, tests, secrets audit, cost report, report builder
 ```
 
-| Path | Owner |
-|---|---|
-| [`apps/`](apps/) | api, worker, web: Vismay · stub_llm: Nishkal · api feedback and quarantine routes: Vihaan |
-| [`packages/`](packages/) | per package: see [packages/README.md](packages/README.md); `contracts/` is shared, stewarded by Vismay |
-| [`infra/`](infra/) | one Compose fragment and one SQL file per owner; `observability/` and `loadtest/`: Nishkal (one dashboard file per owner) |
-| [`data/corpus/`](data/corpus/) | Nishkal |
-| [`docs/`](docs/) | per file: see [docs/README.md](docs/README.md); each person edits only their own `contexts/<Name>.md` |
-| [`tools/`](tools/), [`.github/`](.github/), root files | Vismay |
+Each folder has a README saying what is in it and who owns it.
 
+## Team
+
+| Member | Workstream |
+|---|---|
+| Nishkal | Knowledge & Performance: corpus, retrieval, caching, observability, SLO and load testing |
+| Namith | Agent Reasoning: LangGraph agents, prompts, guardrails, agent metrics |
+| Vihaan | Trust & Evaluation: data contract and validation, verifier agent, routing, evaluation, feedback |
+| Vismay | Platform & Integration: API, queue, workers, LLM gateway, Docker Compose, tracing, web client |
+
+### Contributing
+
+Everyone works on their own branch (`nishkal`, `namith`, `vihaan`, `vismay`); `main` changes only through pull
+requests that pass CI. To set up: `python tools/scripts/setup_dev.py <your-name>` (switches to your branch, turns on
+the git hooks, creates `.venv`, runs the tests, creates `.env`). Read [CONTRIBUTING.md](CONTRIBUTING.md) before your
+first commit, then [docs/contexts/LLM_Context.md](docs/contexts/LLM_Context.md) and your own `docs/contexts/<Name>.md`.
+
+Without Docker, the API also runs alone on the fakes (no Redis or Postgres):
+
+```bash
+.venv/Scripts/python -m uvicorn app.main:create_app --factory --env-file .env --port 8000   # macOS/Linux: .venv/bin/python
+npm --prefix apps/web ci && npm --prefix apps/web run dev                                    # http://localhost:5173
+```
+
+## Documentation
+
+[Project report](docs/report/REPORT.md) · [architecture](docs/architecture.md) · [agent topology](docs/agent-topology.md) ·
+[data contract](docs/data-contract.md) · [decision records](docs/decisions/README.md) · [incident log](docs/incidents/) ·
+[runbook](docs/runbook.md) · [security](docs/security.md) · [demo script](docs/demo-script.md) · [`.env.example`](.env.example)
